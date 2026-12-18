@@ -1,0 +1,11 @@
+{
+  "name": "podhody",
+  "version": "1.0.0",
+  "description": "Личный дневник тренировок (PWA для iPhone)",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "npx --yes serve -l 5173 .",
+    "test": "node --test"
+  }
+}
