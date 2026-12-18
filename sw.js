@@ -1,19 +1,19 @@
 // Офлайн-кэш. Поменял любой файл приложения — увеличь VERSION, иначе телефон
 // продолжит открывать старую версию из кэша.
-const VERSION = 'v4';
+const VERSION = 'v5';
 const CACHE = `podhody-${VERSION}`;
 const FILES = [
   './',
   'index.html',
   'styles.css',
   'manifest.webmanifest',
-  'js/app.js',
-  'js/calc.js',
-  'js/draft.js',
-  'js/store.js',
-  'js/merge.js',
-  'js/sync.js',
-  'js/charts.js',
+  'app.js',
+  'calc.js',
+  'draft.js',
+  'store.js',
+  'merge.js',
+  'sync.js',
+  'charts.js',
   'icons/icon-180.png',
   'icons/icon-192.png',
   'icons/icon-512.png',
