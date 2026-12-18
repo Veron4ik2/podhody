@@ -38,7 +38,7 @@ const DEFAULT_EXERCISES = [
   ['Планка', 'Пресс'],
 ];
 
-export const DEFAULT_SETTINGS = { restSec: 90, autoRest: true, wakeLock: true };
+export const DEFAULT_SETTINGS = { wakeLock: true };
 
 // u — время последнего изменения (мс). По нему при синхронизации побеждает более свежая версия.
 // gone — «надгробия»: что и когда удалили (ключ — дата тренировки или `x:<id упражнения>`),
@@ -93,8 +93,6 @@ export function normalize(raw) {
 
   const s = raw.settings || {};
   const settings = {
-    restSec: Number.isInteger(s.restSec) && s.restSec >= 10 && s.restSec <= 900 ? s.restSec : DEFAULT_SETTINGS.restSec,
-    autoRest: typeof s.autoRest === 'boolean' ? s.autoRest : DEFAULT_SETTINGS.autoRest,
     wakeLock: typeof s.wakeLock === 'boolean' ? s.wakeLock : DEFAULT_SETTINGS.wakeLock,
   };
   const lastExport = typeof raw.meta?.lastExport === 'string' ? raw.meta.lastExport : null;
@@ -311,43 +309,10 @@ export function createStore(storage) {
     },
 
     // ── тренировки ──
-    /** Добавляет упражнение в тренировку дня. defaultSets — сколько пустых подходов создать. */
-    addItem(date, exId, defaultSets = 3) {
-      const wk = (state.workouts[date] ||= { note: '', items: [] });
-      const n = Math.max(1, Math.min(8, defaultSets));
-      const item = { id: uid(), exId, sets: Array.from({ length: n }, () => ({ w: null, r: null, done: false })) };
-      wk.items.push(item);
-      api.save();
-      return item;
-    },
-    removeItem(date, itemId) {
-      const wk = state.workouts[date];
-      if (!wk) return;
-      wk.items = wk.items.filter((it) => it.id !== itemId);
-      if (!wk.items.length) delete state.workouts[date];
-      api.save();
-    },
-    moveItem(date, itemId, dir) {
-      const items = state.workouts[date]?.items;
-      if (!items) return;
-      const i = items.findIndex((it) => it.id === itemId);
-      const j = i + dir;
-      if (i < 0 || j < 0 || j >= items.length) return;
-      [items[i], items[j]] = [items[j], items[i]];
-      api.save();
-    },
-    /** Копирует упражнения и значения подходов в другой день; галочки не переносятся. */
-    copyWorkout(fromDate, toDate) {
-      const src = state.workouts[fromDate];
-      if (!src) return;
-      state.workouts[toDate] = {
-        note: '',
-        items: src.items.map((it) => ({
-          id: uid(),
-          exId: it.exId,
-          sets: it.sets.map((s) => ({ w: s.w, r: s.r, done: false })),
-        })),
-      };
+    /** Записывает тренировку дня целиком (кнопка «Сохранить»). Пусто или null — день удаляется. Данные копируются. */
+    putWorkout(date, wk) {
+      if (wk?.items?.length) state.workouts[date] = { note: String(wk.note || ''), items: JSON.parse(JSON.stringify(wk.items)) };
+      else delete state.workouts[date];
       api.save();
     },
     deleteWorkout(date) {

@@ -75,7 +75,6 @@ export const fmtNum = (n) => (n == null ? '' : String(Math.round(n * 100) / 100)
 // ───────── подходы ─────────
 /** Подход считается выполненным, если отмечен галочкой и в нём есть повторы. */
 export const isDone = (s) => !!s && s.done === true && s.r > 0;
-export const setVolume = (s) => (s.w || 0) * s.r;
 export const fmtSet = (s) => (s.w > 0 ? `${fmtNum(s.w)}×${s.r}` : `${s.r} повт.`);
 
 /** Расчётный максимум на 1 повторение по формуле Эпли. Для 13+ повторов оценка ненадёжна — null. */
@@ -86,16 +85,12 @@ export function e1rm(w, r) {
 
 export function workoutStats(wk) {
   let sets = 0;
-  let volume = 0;
   for (const it of wk.items) {
     for (const s of it.sets) {
-      if (isDone(s)) {
-        sets++;
-        volume += setVolume(s);
-      }
+      if (isDone(s)) sets++;
     }
   }
-  return { sets, volume };
+  return { sets };
 }
 export const hasDone = (wk) => wk.items.some((it) => it.sets.some(isDone));
 
@@ -133,7 +128,6 @@ export function exerciseSeries(workouts, exId) {
   const out = [];
   for (const date of Object.keys(workouts).sort()) {
     let any = false;
-    let volume = 0;
     let maxR = 0;
     let bestSet = null;
     let e1 = null;
@@ -144,7 +138,6 @@ export function exerciseSeries(workouts, exId) {
         if (!isDone(s)) continue;
         any = true;
         const w = s.w || 0;
-        volume += w * s.r;
         if (s.r > maxR) maxR = s.r;
         if (!bestSet || w > bestSet.w || (w === bestSet.w && s.r > bestSet.r)) bestSet = { w, r: s.r };
         const e = e1rm(w, s.r);
@@ -154,7 +147,7 @@ export function exerciseSeries(workouts, exId) {
         }
       }
     }
-    if (any) out.push({ date, maxW: bestSet.w, maxR, volume, e1rm: e1, bestSet, e1Set });
+    if (any) out.push({ date, maxW: bestSet.w, maxR, e1rm: e1, bestSet, e1Set });
   }
   return out;
 }
@@ -163,7 +156,7 @@ export function exerciseSeries(workouts, exId) {
 export function weeklyBuckets(workouts, endKey, n) {
   const endStart = weekStart(endKey);
   const buckets = [];
-  for (let i = n - 1; i >= 0; i--) buckets.push({ start: addDays(endStart, -7 * i), workouts: 0, sets: 0, volume: 0 });
+  for (let i = n - 1; i >= 0; i--) buckets.push({ start: addDays(endStart, -7 * i), workouts: 0, sets: 0 });
   const index = new Map(buckets.map((b, i) => [b.start, i]));
   for (const [k, wk] of Object.entries(workouts)) {
     const b = buckets[index.get(weekStart(k))];
@@ -172,7 +165,6 @@ export function weeklyBuckets(workouts, endKey, n) {
     if (st.sets > 0) {
       b.workouts++;
       b.sets += st.sets;
-      b.volume += st.volume;
     }
   }
   return buckets;
@@ -180,31 +172,16 @@ export function weeklyBuckets(workouts, endKey, n) {
 
 /** Сводка за период [fromKey, toKey] включительно. */
 export function rangeStats(workouts, fromKey, toKey) {
-  const r = { workouts: 0, sets: 0, volume: 0 };
+  const r = { workouts: 0, sets: 0 };
   for (const [k, wk] of Object.entries(workouts)) {
     if (k < fromKey || k > toKey) continue;
     const st = workoutStats(wk);
     if (st.sets > 0) {
       r.workouts++;
       r.sets += st.sets;
-      r.volume += st.volume;
     }
   }
   return r;
-}
-
-/** Выполненные подходы по группам мышц за период. Map: группа → число подходов. */
-export function groupSets(workouts, exById, fromKey, toKey) {
-  const m = new Map();
-  for (const [k, wk] of Object.entries(workouts)) {
-    if (k < fromKey || k > toKey) continue;
-    for (const it of wk.items) {
-      const g = exById.get(it.exId)?.group ?? 'Другое';
-      const n = it.sets.filter(isDone).length;
-      if (n) m.set(g, (m.get(g) || 0) + n);
-    }
-  }
-  return m;
 }
 
 /** Рекорды по упражнениям: самый тяжёлый подход и лучший расчётный 1ПМ. Свежие сверху. */
@@ -227,19 +204,20 @@ export function personalRecords(workouts, exercises) {
 }
 
 // ───────── оси графиков ─────────
-function niceStep(raw) {
+function niceStep(raw, integer = false) {
   const mag = 10 ** Math.floor(Math.log10(raw));
   const n = raw / mag;
+  if (integer) return Math.max(1, (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * mag);
   return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * mag;
 }
-/** «Круглая» шкала: метки через красивый шаг, охватывающие [lo, hi]. */
-export function niceScale(lo, hi, count = 4, nonNegative = true) {
+/** «Круглая» шкала: метки через красивый шаг, охватывающие [lo, hi]. integer — только целые деления (для счётчиков). */
+export function niceScale(lo, hi, count = 4, nonNegative = true, integer = false) {
   if (hi === lo) {
     const pad2 = Math.abs(hi) * 0.1 || 1;
     lo -= pad2;
     hi += pad2;
   }
-  const step = niceStep((hi - lo) / count);
+  const step = niceStep((hi - lo) / count, integer);
   let a = Math.floor(lo / step + 1e-9);
   const b = Math.ceil(hi / step - 1e-9);
   if (nonNegative && a < 0) a = 0;
@@ -249,7 +227,6 @@ export function niceScale(lo, hi, count = 4, nonNegative = true) {
 }
 
 // ───────── текст для тренера ─────────
-const ruInt = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
 /**
  * Тренировка дня как обычный текст — чтобы отправить тренеру в мессенджер.
  * Берём только выполненные подходы; если ни один не отмечен, это «план» и показываем всё записанное.
@@ -269,8 +246,7 @@ export function workoutText(k, wk, exById) {
     lines.push(sets.length ? `${n}. ${name} — ${sets.map(fmtSet).join(', ')}` : `${n}. ${name}`);
   }
   if (!plan) {
-    const { sets, volume } = workoutStats(wk);
-    lines.push('', `Подходов: ${sets} · Тоннаж: ${ruInt.format(volume)} кг`);
+    lines.push('', `Подходов: ${workoutStats(wk).sets}`);
   }
   const note = (wk.note || '').trim();
   if (note) lines.push('', `Заметка: ${note}`);

@@ -1,11 +1,12 @@
 import {
   MONTHS, MONTHS_SHORT, DOW, toKey, todayKey, fromKey, addDays, daysBetween, dayNumber, weekStart, monthGrid,
   firstDayOfMonth, lastDayOfMonth, fmtDay, fmtLong, fmtNum, parseNum, fmtSet, isDone, hasDone, workoutStats,
-  lastSession, suggest, exerciseSeries, weeklyBuckets, rangeStats, groupSets, personalRecords, workoutText,
+  lastSession, suggest, exerciseSeries, weeklyBuckets, rangeStats, personalRecords, workoutText,
 } from './calc.js';
 import { createStore, normalize, toJSON, toCSV, GROUPS } from './store.js';
 import { barChart, lineChart } from './charts.js';
 import { createSync } from './sync.js';
+import { emptyWorkout, cloneWorkout, draftKey, newItem, repeatWorkout, filledNotDone, markFilledDone, forSave } from './draft.js';
 
 // ───────── хранилище ─────────
 let storage;
@@ -31,7 +32,7 @@ const ui = {
   month: now.getMonth(),
   day: history.state?.day ?? null,
   stats: { weekMetric: 'workouts', weekSel: null, exId: null, exMetric: null, exSel: null, prAll: false },
-  timer: null, // {end, total, fin}
+  draft: null, // {k, wk, base}: правки открытого дня, пока не нажато «Сохранить»
   scrollEnd: false,
 };
 
@@ -70,7 +71,6 @@ const ICONS = {
   cal: '<rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M9 3v4M15 3v4"/>',
   chart: '<path d="M5 20V11M12 20V4M19 20v-6"/>',
   more: '<path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/>',
-  timer: '<circle cx="12" cy="13.5" r="7"/><path d="M12 9.5v4l2.5 1.5M9.5 3h5"/>',
   close: '<path d="M7 7l10 10M17 7L7 17"/>',
 };
 const icon = (name) => h('span', { class: 'ico', 'aria-hidden': 'true', html: `<svg class="i${name === 'dots' ? ' fill' : ''}" viewBox="0 0 24 24">${ICONS[name]}</svg>` });
@@ -88,7 +88,6 @@ const plural = (n, [one, few, many]) => {
   const b = a % 10;
   return a > 10 && a < 20 ? many : b > 1 && b < 5 ? few : b === 1 ? one : many;
 };
-const fmtClock = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
 const exMap = () => new Map(store.state.exercises.map((e) => [e.id, e]));
 
 // ───────── уведомление и шторка ─────────
@@ -112,6 +111,8 @@ function closeSheet() {
 }
 function openSheet(title, body, { tall = false } = {}) {
   closeSheet();
+  clearTimeout(toastTimer); // тост не должен лежать поверх шторки
+  toastEl?.classList.remove('show');
   const sheet = h(
     'div',
     { class: `sheet${tall ? ' tall' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
@@ -123,81 +124,161 @@ function openSheet(title, body, { tall = false } = {}) {
   return sheet;
 }
 
-// ───────── таймер отдыха ─────────
-let tick = null;
-let actx = null;
-function ensureAudio() {
+// ───────── черновик дня ─────────
+// Правки тренировки идут в черновик и попадают в хранилище только по «Сохранить».
+// Черновик дублируется на телефоне, чтобы пережить закрытие приложения посреди тренировки.
+const DRAFT_KEY = 'podhody.draft.v1';
+let draftTimer = null;
+const isDirty = () => !!ui.draft && draftKey(ui.draft.wk) !== ui.draft.base;
+
+function readKeptDraft() {
   try {
-    actx ||= new (window.AudioContext || window.webkitAudioContext)();
-    if (actx.state === 'suspended') actx.resume();
+    const d = JSON.parse(storage.getItem(DRAFT_KEY));
+    if (d && /^\d{4}-\d{2}-\d{2}$/.test(d.k) && typeof d.base === 'string') return { k: d.k, wk: cloneWorkout(d.wk), base: d.base };
   } catch {
-    /* звука не будет — остаётся визуальный сигнал */
+    /* битый черновик не нужен */
+  }
+  return null;
+}
+/** Записывает черновик на телефон (если есть несохранённое) или убирает его (если всё сохранено). */
+function keepDraft() {
+  clearTimeout(draftTimer);
+  draftTimer = null;
+  if (!ui.draft) return;
+  try {
+    if (isDirty()) storage.setItem(DRAFT_KEY, JSON.stringify({ k: ui.draft.k, wk: ui.draft.wk, base: ui.draft.base }));
+    else storage.removeItem?.(DRAFT_KEY);
+  } catch {
+    /* нет места — черновик останется только в памяти */
   }
 }
-function beep() {
-  if (!actx) return;
-  const t = actx.currentTime;
-  [0, 0.28, 0.56].forEach((d) => {
-    const o = actx.createOscillator();
-    const g = actx.createGain();
-    o.frequency.value = 880;
-    g.gain.setValueAtTime(0.0001, t + d);
-    g.gain.exponentialRampToValueAtTime(0.35, t + d + 0.02);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.2);
-    o.connect(g).connect(actx.destination);
-    o.start(t + d);
-    o.stop(t + d + 0.22);
-  });
-}
-function startRest() {
-  const sec = store.state.settings.restSec;
-  ui.timer = { end: Date.now() + sec * 1000, total: sec, fin: false };
-  ensureAudio();
-  tick ||= setInterval(updateTimer, 250);
-}
-function clearTimer() {
-  ui.timer = null;
-  clearInterval(tick);
-  tick = null;
-  document.querySelector('.timer')?.remove();
-}
-function adjustTimer(delta) {
-  const t = ui.timer;
-  if (!t) return;
-  if (t.fin) {
-    t.fin = false;
-    t.end = Date.now() + Math.max(15, delta) * 1000;
-  } else {
-    t.end += delta * 1000;
+function dropDraft() {
+  ui.draft = null;
+  clearTimeout(draftTimer);
+  draftTimer = null;
+  try {
+    storage.removeItem?.(DRAFT_KEY);
+  } catch {
+    /* не страшно */
   }
-  document.querySelector('.timer')?.classList.remove('fin');
-  updateTimer();
 }
-function updateTimer() {
-  const t = ui.timer;
-  if (!t) return;
-  const left = Math.ceil((t.end - Date.now()) / 1000);
-  if (left <= 0 && !t.fin) {
-    t.fin = true;
-    if (Date.now() - t.end < 3000) beep(); // если вернулись позже — молча показываем «Готово»
-    document.querySelector('.timer')?.classList.add('fin');
+/** Черновик дня k: восстановленный с телефона, а если его нет — копия сохранённой тренировки. */
+function openDraft(k) {
+  if (ui.draft?.k === k) return ui.draft;
+  const kept = readKeptDraft();
+  if (kept?.k === k) ui.draft = kept;
+  else {
+    const saved = store.state.workouts[k];
+    const wk = saved ? cloneWorkout(saved) : emptyWorkout();
+    ui.draft = { k, wk, base: draftKey(wk) };
   }
-  const clock = document.getElementById('t-clock');
-  if (clock) clock.textContent = t.fin ? 'Готово' : fmtClock(left);
-  if (t.fin && Date.now() - t.end > 30000) clearTimer();
+  return ui.draft;
 }
-function timerBar() {
-  const t = ui.timer;
-  if (!t) return null;
+/** Зовём после каждой правки черновика. */
+function touch() {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(keepDraft, 250);
+  updateDraftBar();
+}
+
+function draftBar() {
   return h(
     'div',
-    { class: `timer${t.fin ? ' fin' : ''}`, role: 'timer', 'aria-label': 'Отдых между подходами' },
-    h('span', { class: 't-label' }, 'Отдых'),
-    h('span', { class: 't-clock', id: 't-clock' }, t.fin ? 'Готово' : fmtClock(Math.max(0, Math.ceil((t.end - Date.now()) / 1000)))),
-    h('button', { class: 't-btn', 'aria-label': 'Минус 15 секунд', onClick: () => adjustTimer(-15) }, '−15'),
-    h('button', { class: 't-btn', 'aria-label': 'Плюс 15 секунд', onClick: () => adjustTimer(15) }, '+15'),
-    h('button', { class: 't-btn', onClick: clearTimer }, 'Скрыть'),
+    { class: 'draft-bar', id: 'draft-bar' },
+    h('p', { class: 'draft-state', id: 'draft-state', role: 'status' }),
+    h(
+      'div',
+      { class: 'draft-btns' },
+      h('button', { class: 'btn', id: 'draft-cancel', onClick: cancelDraft }, 'Отменить изменения'),
+      h('button', { class: 'btn primary', id: 'draft-save', onClick: () => saveDraft() }, 'Сохранить'),
+    ),
   );
+}
+function updateDraftBar() {
+  const line = document.getElementById('draft-state');
+  if (!line || !ui.draft) return;
+  const dirty = isDirty();
+  line.textContent = dirty ? 'Есть несохранённые изменения' : store.state.workouts[ui.draft.k] ? 'Сохранено' : 'Тренировка пока пустая';
+  line.classList.toggle('dirty', dirty);
+  document.getElementById('draft-cancel').disabled = !dirty;
+  document.getElementById('draft-save').disabled = !dirty;
+}
+
+/** Шторка с вариантами. actions: [[подпись, действие, 'primary' | 'danger']]. */
+function choose(title, text, actions) {
+  openSheet(
+    title,
+    h('div', { class: 'form' }, text && h('p', { class: 'muted' }, text), actions.map(([label, fn, kind]) => h('button', { class: `btn block${kind ? ` ${kind}` : ''}`, onClick: () => { closeSheet(); fn(); } }, label))),
+  );
+}
+
+/** «Сохранить»: записывает день в хранилище (и дальше в облако). then — что сделать после (например, выйти). */
+function saveDraft({ then } = {}) {
+  const d = ui.draft;
+  if (!d || !isDirty()) {
+    then?.();
+    return;
+  }
+  const finish = () => {
+    const out = forSave(d.wk, new Set(store.state.exercises.map((e) => e.id)));
+    store.putWorkout(d.k, out);
+    store.flush();
+    d.wk = out ? cloneWorkout(out) : emptyWorkout();
+    d.base = draftKey(d.wk);
+    keepDraft(); // всё сохранено — копия на телефоне больше не нужна
+    toast(out ? 'Сохранено' : 'Тренировка удалена');
+    if (then) then();
+    else render();
+  };
+  // Записываешь прошедший день задним числом и забыл про галочки: без них подходы не попадут в статистику
+  const n = d.k < todayKey() ? filledNotDone(d.wk) : 0;
+  if (n) {
+    choose('Отметить выполненными?', `Подходов с повторами, но без галочки: ${n}. Без галочки они не попадут в статистику.`, [
+      ['Да, отметить и сохранить', () => { markFilledDone(d.wk); finish(); }, 'primary'],
+      ['Сохранить как есть', finish],
+    ]);
+  } else finish();
+}
+
+/** «Отменить изменения»: возвращает день к последнему сохранённому виду. */
+function cancelDraft() {
+  if (!isDirty()) return;
+  if (!confirm('Отменить изменения? Всё, что внесено после последнего сохранения, пропадёт.')) return;
+  const saved = store.state.workouts[ui.draft.k];
+  const wk = saved ? cloneWorkout(saved) : emptyWorkout();
+  ui.draft = { k: ui.draft.k, wk, base: draftKey(wk) };
+  keepDraft();
+  toast('Изменения отменены');
+  render();
+}
+
+function deleteDay() {
+  const k = ui.draft.k;
+  if (!confirm(`Удалить тренировку: ${fmtLong(k)}? Это нельзя отменить.`)) return;
+  store.deleteWorkout(k);
+  store.flush();
+  toast('Тренировка удалена');
+  leaveNow();
+}
+
+function leaveNow() {
+  dropDraft();
+  if (history.state?.day) history.back();
+  else {
+    ui.day = null;
+    render();
+  }
+}
+function askLeave() {
+  choose('Тренировка не сохранена', 'Если выйти без сохранения, внесённые изменения пропадут.', [
+    ['Сохранить и выйти', () => saveDraft({ then: leaveNow }), 'primary'],
+    ['Выйти без сохранения', leaveNow, 'danger'],
+    ['Продолжить редактирование', () => {}],
+  ]);
+}
+function closeDay() {
+  if (isDirty()) askLeave();
+  else leaveNow();
 }
 
 // ───────── не гасить экран на тренировке ─────────
@@ -223,16 +304,17 @@ function openDay(k) {
   history.pushState({ day: k }, '');
   render();
 }
-function closeDay() {
-  if (history.state?.day) history.back();
-  else {
-    ui.day = null;
-    render();
-  }
-}
 window.addEventListener('popstate', (e) => {
+  const target = e.state?.day ?? null;
+  if (isDirty() && target !== ui.draft.k) {
+    // свайп «назад» с несохранёнными правками: остаёмся на тренировке и спрашиваем
+    history.pushState({ day: ui.draft.k }, '');
+    askLeave();
+    return;
+  }
   closeSheet();
-  ui.day = e.state?.day ?? null;
+  if (target !== ui.draft?.k) dropDraft();
+  ui.day = target;
   render();
 });
 
@@ -245,9 +327,10 @@ function render() {
 
   const view = ui.day ? viewDay() : ui.tab === 'cal' ? viewCalendar() : ui.tab === 'stats' ? viewStats() : viewMore();
   const main = h('main', { class: 'main' }, view.body);
-  root.replaceChildren(...[view.top, main, timerBar(), ui.day ? null : tabs()].filter(Boolean));
+  root.replaceChildren(...[view.top, main, ui.day ? draftBar() : tabs()].filter(Boolean));
   main.scrollTop = ui.scrollEnd ? main.scrollHeight : scroll;
   ui.scrollEnd = false;
+  if (ui.day) updateDraftBar();
   syncWake();
 }
 
@@ -272,11 +355,14 @@ function viewCalendar() {
   };
 
   const cells = [];
+  let hasSkip = false;
   for (const week of monthGrid(ui.year, ui.month)) {
     for (const c of week) {
       const wk = st.workouts[c.key];
-      const state = wk ? (hasDone(wk) ? 'done' : 'plan') : '';
-      const label = `${fmtLong(c.key)}${state === 'done' ? ', тренировка выполнена' : state === 'plan' ? ', тренировка запланирована' : ''}`;
+      // без выполненных подходов: сегодня и дальше — «запланирована», в прошлом — просто «без выполненных»
+      const state = wk ? (hasDone(wk) ? 'done' : c.key < today ? 'skip' : 'plan') : '';
+      if (state === 'skip' && c.inMonth) hasSkip = true;
+      const label = `${fmtLong(c.key)}${state === 'done' ? ', тренировка выполнена' : state === 'plan' ? ', тренировка запланирована' : state === 'skip' ? ', тренировка не выполнена' : ''}`;
       cells.push(
         h(
           'button',
@@ -301,11 +387,11 @@ function viewCalendar() {
       'p',
       { class: 'month-sum' },
       ms.workouts
-        ? `${ms.workouts} ${plural(ms.workouts, ['тренировка', 'тренировки', 'тренировок'])} · ${ms.sets} ${plural(ms.sets, ['подход', 'подхода', 'подходов'])} · ${fmtBig(ms.volume)} кг`
+        ? `${ms.workouts} ${plural(ms.workouts, ['тренировка', 'тренировки', 'тренировок'])} · ${ms.sets} ${plural(ms.sets, ['подход', 'подхода', 'подходов'])}`
         : 'В этом месяце тренировок пока нет',
     ),
     h('button', { class: 'btn primary block', onClick: () => openDay(today) }, todayWk ? 'Открыть тренировку на сегодня' : 'Начать тренировку'),
-    h('p', { class: 'legend' }, h('span', { class: 'lg done' }), 'выполнена', h('span', { class: 'lg plan' }), 'запланирована'),
+    h('p', { class: 'legend' }, h('span', { class: 'lg done' }), 'выполнена', h('span', { class: 'lg plan' }), 'запланирована', hasSkip && [h('span', { class: 'lg skip' }), 'не выполнена']),
   ];
   return { top, body };
 }
@@ -325,54 +411,53 @@ function recentWorkouts(workouts, exceptKey, n, exm) {
 
 function viewDay() {
   const k = ui.day;
-  const st = store.state;
-  const wk = st.workouts[k];
-  const items = wk?.items ?? [];
+  const d = openDraft(k);
+  const wk = d.wk;
+  const items = wk.items;
   const exm = exMap();
 
   const top = topbar(
     h('button', { class: 'btn quiet back', onClick: closeDay }, icon('back'), 'Назад'),
     h('div', { class: 'title-col' }, h('h1', null, cap(fmtLong(k))), k === todayKey() && h('span', { class: 'sub' }, 'Сегодня')),
-    h('button', { class: `icon-btn${ui.timer ? ' on' : ''}`, 'aria-label': ui.timer ? 'Скрыть таймер отдыха' : 'Запустить таймер отдыха', onClick: () => { ui.timer ? clearTimer() : startRest(); render(); } }, icon('timer')),
   );
 
   const body = [];
   if (!items.length) {
     body.push(
-      h('section', { class: 'empty' }, h('p', { class: 'lead' }, 'Пока пусто'), h('p', { class: 'muted' }, 'Добавь упражнение, внеси вес и повторы и отмечай подходы галочкой.'), h('button', { class: 'btn primary block plus', onClick: () => openPicker(k) }, 'Добавить упражнение')),
+      h('section', { class: 'empty' }, h('p', { class: 'lead' }, 'Пока пусто'), h('p', { class: 'muted' }, 'Добавь упражнение, внеси вес и повторы и отмечай подходы галочкой. Когда закончишь, нажми «Сохранить».'), h('button', { class: 'btn primary block plus', onClick: () => openPicker(k) }, 'Добавить упражнение')),
     );
-    const recent = recentWorkouts(st.workouts, k, 3, exm);
+    const recent = recentWorkouts(store.state.workouts, k, 3, exm);
     if (recent.length) {
       body.push(
         h(
           'section',
           { class: 'card' },
           h('h3', null, 'Повторить прошлую тренировку'),
-          recent.map((r) => h('button', { class: 'row-btn', onClick: () => { store.copyWorkout(r.key, k); render(); } }, h('span', { class: 'rb-title' }, cap(fmtDay(r.key))), h('span', { class: 'rb-sub' }, r.names))),
+          recent.map((r) => h('button', { class: 'row-btn', onClick: () => { d.wk = repeatWorkout(store.state.workouts[r.key]); touch(); render(); } }, h('span', { class: 'rb-title' }, cap(fmtDay(r.key))), h('span', { class: 'rb-sub' }, r.names))),
         ),
       );
     }
     return { top, body };
   }
 
-  items.forEach((it, i) => body.push(exerciseCard(k, it, i, items.length, exm)));
+  items.forEach((it) => body.push(exerciseCard(k, it, exm)));
   body.push(h('button', { class: 'btn block plus', onClick: () => openPicker(k) }, 'Добавить упражнение'));
-  const { sets, volume } = workoutStats(wk);
-  if (sets) body.push(h('p', { class: 'month-sum' }, `Выполнено: ${sets} ${plural(sets, ['подход', 'подхода', 'подходов'])} · ${fmtBig(volume)} кг`));
+  const { sets } = workoutStats(wk);
+  if (sets) body.push(h('p', { class: 'month-sum' }, `Выполнено: ${sets} ${plural(sets, ['подход', 'подхода', 'подходов'])}`));
   body.push(
     h(
       'section',
       { class: 'card' },
       h('label', { class: 'lbl', for: 'note' }, 'Заметка'),
-      h('textarea', { id: 'note', class: 'field', rows: 2, placeholder: 'Самочувствие, что запомнить', value: wk.note, onInput: (e) => { wk.note = e.target.value; store.save(); } }),
+      h('textarea', { id: 'note', class: 'field', rows: 2, placeholder: 'Самочувствие, что запомнить', value: wk.note, onInput: (e) => { wk.note = e.target.value; touch(); } }),
     ),
-    h('button', { class: 'btn block share', onClick: () => shareWorkout(k) }, 'Отправить тренеру'),
-    h('button', { class: 'btn danger block', onClick: () => { if (confirm(`Удалить тренировку: ${fmtLong(k)}?`)) { store.deleteWorkout(k); render(); } } }, 'Удалить тренировку'),
+    h('button', { class: 'btn block share', onClick: () => shareWorkout() }, 'Отправить тренеру'),
+    store.state.workouts[k] && h('button', { class: 'btn danger block', onClick: deleteDay }, 'Удалить тренировку'),
   );
   return { top, body };
 }
 
-function exerciseCard(k, item, idx, count, exm) {
+function exerciseCard(k, item, exm) {
   const ex = exm.get(item.exId) ?? { id: item.exId, name: 'Без названия', group: 'Другое' };
   const last = lastSession(store.state.workouts, item.exId, k);
   const lastSets = last?.sets;
@@ -392,9 +477,8 @@ function exerciseCard(k, item, idx, count, exm) {
       s.r = r;
       s.w = s.w ?? sg.w ?? null;
       s.done = true;
-      if (store.state.settings.autoRest) startRest();
     }
-    store.save();
+    touch();
     render();
   };
 
@@ -404,7 +488,7 @@ function exerciseCard(k, item, idx, count, exm) {
       class: 'num w', type: 'text', inputMode: 'decimal', enterKeyHint: 'next', autocomplete: 'off',
       'aria-label': `Подход ${i + 1}: вес, кг`, placeholder: sg.w != null ? fmtNum(sg.w) : '',
       value: s.w != null ? fmtNum(s.w) : '',
-      onInput: (e) => { s.w = parseNum(e.target.value); store.save(); },
+      onInput: (e) => { s.w = parseNum(e.target.value); touch(); },
       onChange: (e) => { e.target.value = s.w != null ? fmtNum(s.w) : ''; },
       onFocus: (e) => { const t = e.target; setTimeout(() => t.select(), 0); },
       onKeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); rIn.focus(); } },
@@ -413,7 +497,7 @@ function exerciseCard(k, item, idx, count, exm) {
       class: 'num r', type: 'text', inputMode: 'numeric', enterKeyHint: 'done', autocomplete: 'off',
       'aria-label': `Подход ${i + 1}: повторы`, placeholder: sg.r != null ? String(sg.r) : '',
       value: s.r != null ? String(s.r) : '',
-      onInput: (e) => { const n = parseNum(e.target.value); s.r = n == null ? null : Math.floor(n); store.save(); },
+      onInput: (e) => { const n = parseNum(e.target.value); s.r = n == null ? null : Math.floor(n); touch(); },
       onChange: (e) => { e.target.value = s.r != null ? String(s.r) : ''; },
       onFocus: (e) => { const t = e.target; setTimeout(() => t.select(), 0); },
       onKeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } },
@@ -426,7 +510,7 @@ function exerciseCard(k, item, idx, count, exm) {
       h('span', { class: 'x', 'aria-hidden': 'true' }, '×'),
       rIn,
       h('button', { class: 'check', 'aria-pressed': String(!!s.done), 'aria-label': s.done ? `Подход ${i + 1} выполнен, снять отметку` : `Отметить подход ${i + 1} выполненным`, onClick: () => toggleDone(i) }, icon('check')),
-      h('button', { class: 'set-del', 'aria-label': `Удалить подход ${i + 1}`, onClick: () => { item.sets.splice(i, 1); store.save(); render(); } }, icon('close')),
+      h('button', { class: 'set-del', 'aria-label': `Удалить подход ${i + 1}`, onClick: () => { item.sets.splice(i, 1); touch(); render(); } }, icon('close')),
     );
   };
 
@@ -437,29 +521,28 @@ function exerciseCard(k, item, idx, count, exm) {
       'header',
       { class: 'ex-head' },
       h('div', { class: 'ex-title' }, h('h2', null, ex.name), h('span', { class: 'tag' }, ex.group)),
-      h('button', { class: 'icon-btn', 'aria-label': `Действия: ${ex.name}`, onClick: () => openExerciseMenu(k, item, idx, count, ex) }, icon('dots')),
+      h('button', { class: 'icon-btn', 'aria-label': `Действия: ${ex.name}`, onClick: () => openExerciseMenu(item, ex) }, icon('dots')),
     ),
     last && h('p', { class: 'hint' }, `Прошлый раз, ${fmtDay(last.date)}: `, h('b', null, last.sets.map(fmtSet).join(' · '))),
     item.sets.length > 0 && h('div', { class: 'set set-head', 'aria-hidden': 'true' }, h('span'), h('span', null, 'кг'), h('span'), h('span', null, 'повторы'), h('span'), h('span')),
     item.sets.map(row),
-    h('button', { class: 'btn ghost plus add-set', onClick: () => { item.sets.push({ w: null, r: null, done: false }); store.save(); render(); } }, 'Добавить подход'),
+    h('button', { class: 'btn ghost plus add-set', onClick: () => { item.sets.push({ w: null, r: null, done: false }); touch(); render(); } }, 'Добавить подход'),
   );
 }
 
-function openExerciseMenu(k, item, idx, count, ex) {
+function openExerciseMenu(item, ex) {
   const act = (fn) => () => { closeSheet(); fn(); };
-  const btn = (label, fn, { disabled, danger } = {}) => h('button', { class: `row-btn${danger ? ' danger' : ''}`, disabled, onClick: act(fn) }, h('span', { class: 'rb-title' }, label));
+  const btn = (label, fn, { danger } = {}) => h('button', { class: `row-btn${danger ? ' danger' : ''}`, onClick: act(fn) }, h('span', { class: 'rb-title' }, label));
   openSheet(
     ex.name,
     h(
       'div',
       { class: 'menu' },
-      btn('Выше', () => { store.moveItem(k, item.id, -1); render(); }, { disabled: idx === 0 }),
-      btn('Ниже', () => { store.moveItem(k, item.id, 1); render(); }, { disabled: idx === count - 1 }),
-      btn('Переименовать или сменить группу', () => openExerciseEditor(ex, () => render())),
+      btn('Переименовать или сменить группу', () => openExerciseEditor(ex, () => render(), { allowRemove: false })),
       btn('Убрать из тренировки', () => {
         if (item.sets.some(isDone) && !confirm('В упражнении есть выполненные подходы. Убрать его из тренировки?')) return;
-        store.removeItem(k, item.id);
+        ui.draft.wk.items = ui.draft.wk.items.filter((it) => it.id !== item.id);
+        touch();
         render();
       }, { danger: true }),
     ),
@@ -477,7 +560,8 @@ function openPicker(k) {
   const listEl = h('div', { class: 'list' });
   const pick = (ex) => {
     const last = lastSession(store.state.workouts, ex.id, k);
-    store.addItem(k, ex.id, last ? last.sets.length : 3);
+    ui.draft.wk.items.push(newItem(ex.id, last ? last.sets.length : 3));
+    touch();
     closeSheet();
     ui.scrollEnd = true;
     render();
@@ -490,7 +574,7 @@ function openPicker(k) {
       .sort((a, b) => (usage.get(b.id) || 0) - (usage.get(a.id) || 0) || a.name.localeCompare(b.name, 'ru'));
     const rows = found.map((e) => h('button', { class: 'row-btn', onClick: () => pick(e) }, h('span', { class: 'rb-title' }, e.name), h('span', { class: 'rb-sub' }, e.group)));
     if (needle && !store.findExerciseByName(q)) {
-      rows.unshift(h('button', { class: 'row-btn create', onClick: () => openExerciseEditor({ name: q.trim(), group: group === 'Все' ? 'Другое' : group }, (ex) => { store.addItem(k, ex.id, 3); ui.scrollEnd = true; render(); }) }, h('span', { class: 'rb-title' }, `Создать «${q.trim()}»`)));
+      rows.unshift(h('button', { class: 'row-btn create', onClick: () => openExerciseEditor({ name: q.trim(), group: group === 'Все' ? 'Другое' : group }, (ex) => { ui.draft.wk.items.push(newItem(ex.id, 3)); touch(); ui.scrollEnd = true; render(); }) }, h('span', { class: 'rb-title' }, `Создать «${q.trim()}»`)));
     }
     if (!rows.length) rows.push(h('p', { class: 'muted pad' }, 'Ничего не нашлось. Введи название — и создай упражнение.'));
     listEl.replaceChildren(...rows);
@@ -501,7 +585,7 @@ function openPicker(k) {
 }
 
 /** Создание и правка упражнения. onSaved получает упражнение. */
-function openExerciseEditor(ex, onSaved) {
+function openExerciseEditor(ex, onSaved, { allowRemove = true } = {}) {
   const isNew = !ex.id;
   const name = h('input', { class: 'field', type: 'text', value: ex.name || '', placeholder: 'Название', maxLength: 80, autocomplete: 'off', 'aria-label': 'Название упражнения' });
   const group = h('select', { class: 'field', 'aria-label': 'Группа мышц' }, GROUPS.map((g) => h('option', { value: g, selected: g === ex.group }, g)));
@@ -527,7 +611,7 @@ function openExerciseEditor(ex, onSaved) {
   };
   openSheet(
     isNew ? 'Новое упражнение' : 'Упражнение',
-    h('div', { class: 'form' }, name, group, err, h('button', { class: 'btn primary block', onClick: save }, 'Сохранить'), !isNew && h('button', { class: 'btn danger block', onClick: remove }, 'Удалить упражнение')),
+    h('div', { class: 'form' }, name, group, err, h('button', { class: 'btn primary block', onClick: save }, 'Сохранить'), !isNew && allowRemove && h('button', { class: 'btn danger block', onClick: remove }, 'Удалить упражнение')),
   );
 }
 
@@ -555,12 +639,11 @@ function viewStats() {
   const avg = weeklyBuckets(wk, today, nWeeks).reduce((a, b) => a + b.workouts, 0) / nWeeks;
   const tile = (label, value) => h('div', { class: 'tile' }, h('span', { class: 'tile-label' }, label), h('span', { class: 'tile-value' }, value));
   const body = [
-    h('div', { class: 'tiles' }, tile('Тренировок за 30 дней', cur.workouts), tile('В неделю в среднем', fmtBig(avg)), tile('Тоннаж за 30 дней', `${fmtBig(cur.volume)} кг`), tile('Всего тренировок', doneDays.length)),
+    h('div', { class: 'tiles' }, tile('Тренировок за 30 дней', cur.workouts), tile('В неделю в среднем', fmtBig(avg))),
     weekCard(wk, today),
     progressCard(wk, st),
     recordsCard(wk, st),
-    groupsCard(wk, st, today),
-    h('p', { class: 'note-small' }, 'Тоннаж — сумма «вес × повторы» по выполненным подходам. 1ПМ — расчётный максимум на одно повторение по формуле Эпли; считается для подходов до 12 повторов.'),
+    h('p', { class: 'note-small' }, '1ПМ — расчётный максимум на одно повторение по формуле Эпли; считается для подходов до 12 повторов.'),
   ];
   return { top, body };
 }
@@ -570,7 +653,6 @@ function weekCard(wk, today) {
   const buckets = weeklyBuckets(wk, today, 12);
   const metrics = {
     workouts: { label: 'Тренировки', val: (b) => b.workouts, tick: String, text: (v) => `${v} ${plural(v, ['тренировка', 'тренировки', 'тренировок'])}` },
-    volume: { label: 'Тоннаж', val: (b) => b.volume, tick: fmtAxis, text: (v) => `${fmtBig(v)} кг` },
     sets: { label: 'Подходы', val: (b) => b.sets, tick: String, text: (v) => `${v} ${plural(v, ['подход', 'подхода', 'подходов'])}` },
   };
   const m = metrics[S.weekMetric];
@@ -609,7 +691,6 @@ function progressCard(wk, st) {
   const metrics = {
     e1rm: { label: '1ПМ', key: 'e1rm', text: (p) => `≈ ${fmtBig(p.e1rm)} кг`, sub: (p) => `по подходу ${fmtSet(p.e1Set)}` },
     maxW: { label: 'Макс. вес', key: 'maxW', text: (p) => `${fmtBig(p.maxW)} кг`, sub: (p) => `подход ${fmtSet(p.bestSet)}` },
-    volume: { label: 'Объём', key: 'volume', text: (p) => `${fmtBig(p.volume)} кг`, sub: () => 'сумма вес × повторы' },
     maxR: { label: 'Повторы', key: 'maxR', text: (p) => `${p.maxR} повт.`, sub: () => 'лучший подход за тренировку' },
   };
   const mk = S.exMetric ?? (hasE1 ? 'e1rm' : 'maxR');
@@ -669,19 +750,6 @@ function recordsCard(wk, st) {
   return h('section', { class: 'card' }, h('h3', null, 'Рекорды'), rows, all.length > 6 && h('button', { class: 'btn ghost block', onClick: () => { S.prAll = !S.prAll; render(); } }, S.prAll ? 'Свернуть' : `Показать все (${all.length})`));
 }
 
-function groupsCard(wk, st, today) {
-  const g = groupSets(wk, exMap(), addDays(today, -29), today);
-  const entries = [...g.entries()].sort((a, b) => b[1] - a[1]);
-  const card = h('section', { class: 'card' }, h('h3', null, 'Подходы по группам мышц'), h('p', { class: 'sub-note' }, 'за последние 30 дней'));
-  if (!entries.length) {
-    card.append(h('p', { class: 'muted pad' }, 'За 30 дней нет выполненных подходов.'));
-    return card;
-  }
-  const max = entries[0][1];
-  entries.forEach(([name, n]) => card.append(h('div', { class: 'hbar', role: 'img', 'aria-label': `${name}: ${n}` }, h('span', { class: 'hb-name' }, name), h('span', { class: 'hb-track' }, h('span', { class: 'hb-fill', style: `width:${(n / max) * 100}%` })), h('span', { class: 'hb-val' }, n))));
-  return card;
-}
-
 // ───────── «Ещё» ─────────
 async function shareOrDownload(filename, text, mime) {
   const file = new File([text], filename, { type: mime });
@@ -702,10 +770,10 @@ async function shareOrDownload(filename, text, mime) {
   return true;
 }
 
-async function shareWorkout(k) {
-  const wk = store.state.workouts[k];
-  if (!wk) return;
-  const text = workoutText(k, wk, exMap());
+async function shareWorkout() {
+  const d = ui.draft;
+  if (!d || !d.wk.items.length) return;
+  const text = workoutText(d.k, d.wk, exMap());
   // navigator.share вызываем сразу из обработчика нажатия, иначе iOS его не разрешит
   if (navigator.share) {
     try {
@@ -851,7 +919,6 @@ function viewMore() {
   const toggle = (label, hint, key) =>
     h('label', { class: 'toggle' }, h('span', { class: 'tg-text' }, h('span', null, label), hint && h('span', { class: 'sub-note' }, hint)), h('input', { class: 'switch', type: 'checkbox', checked: s[key], onChange: (e) => { s[key] = e.target.checked; store.save(); syncWake(); } }));
 
-  const restSel = h('select', { class: 'field slim', 'aria-label': 'Отдых между подходами', onChange: (e) => { s.restSec = +e.target.value; store.save(); } }, [45, 60, 90, 120, 150, 180, 240, 300].map((v) => h('option', { value: v, selected: v === s.restSec }, fmtClock(v))));
 
   const exList = [...st.exercises].sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group) || a.name.localeCompare(b.name, 'ru'));
   const fileInput = h('input', {
@@ -882,7 +949,7 @@ function viewMore() {
   const last = st.meta.lastExport ? fmtDay(st.meta.lastExport.slice(0, 10)) : null;
 
   const body = [
-    h('section', { class: 'card' }, h('h3', null, 'Отдых между подходами'), h('div', { class: 'toggle' }, h('span', { class: 'tg-text' }, 'Время отдыха'), restSel), toggle('Запускать после галочки', 'Таймер стартует, когда отмечаешь подход', 'autoRest'), toggle('Не гасить экран', 'Пока открыта тренировка (если телефон позволяет)', 'wakeLock')),
+    h('section', { class: 'card' }, h('h3', null, 'Экран'), toggle('Не гасить экран', 'Пока открыта тренировка (если телефон позволяет)', 'wakeLock')),
     h(
       'section',
       { class: 'card' },
@@ -909,14 +976,20 @@ function viewMore() {
 }
 
 // ───────── запуск ─────────
-window.addEventListener('pagehide', () => store.flush());
+window.addEventListener('pagehide', () => { store.flush(); keepDraft(); });
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') store.flush();
-  else {
-    updateTimer();
-    syncWake();
-  }
+  if (document.visibilityState === 'hidden') {
+    store.flush();
+    keepDraft();
+  } else syncWake();
 });
+// Приложение закрыли посреди тренировки, не сохранив: возвращаем черновик на тот же день
+const kept = readKeptDraft();
+if (kept) {
+  ui.day = kept.k;
+  if (history.state?.day !== kept.k) history.pushState({ day: kept.k }, '');
+  setTimeout(() => toast('Вернул несохранённую тренировку'), 400);
+}
 render();
 document.addEventListener('focusout', () => setTimeout(() => sync.poke(), 50));
 sync.start();

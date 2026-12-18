@@ -111,6 +111,7 @@ h1, h2, h3, p { margin: 0; }
 .day.today .disc { font-weight: 800; background: var(--wash); outline: 2px solid var(--ink); outline-offset: 2px; }
 .day.today.done .disc { background: var(--accent); }
 .day.plan .disc { box-shadow: inset 0 0 0 2px var(--accent); color: var(--accent); font-weight: 650; background: none; }
+.day.skip .disc { box-shadow: inset 0 0 0 2px var(--axis); color: var(--ink2); background: none; }
 .day.done .disc { background: var(--accent); color: var(--on-accent); font-weight: 700; box-shadow: inset 0 0 0 3px var(--rim); }
 .month-sum { text-align: center; font-size: 14px; color: var(--ink2); }
 .legend { display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; color: var(--ink2); }
@@ -118,6 +119,7 @@ h1, h2, h3, p { margin: 0; }
 .lg:first-child { margin-left: 0; }
 .lg.done { background: var(--accent); }
 .lg.plan { box-shadow: inset 0 0 0 2px var(--accent); }
+.lg.skip { box-shadow: inset 0 0 0 2px var(--axis); }
 
 /* ── тренировка ── */
 .ex-head { display: flex; align-items: flex-start; gap: 8px; }
@@ -144,16 +146,14 @@ h1, h2, h3, p { margin: 0; }
 .set-del .i { width: 18px; height: 18px; }
 .add-set { margin-top: 8px; width: 100%; }
 
-/* ── таймер отдыха ── */
-.timer {
-  display: flex; align-items: center; gap: 8px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
-  background: var(--ink); color: var(--page);
-}
-.timer:has(+ .tabs) { padding-bottom: 8px; }
-.timer.fin { background: var(--accent); color: var(--on-accent); }
-.t-label { font-size: 13px; opacity: 0.8; }
-.t-clock { flex: 1; font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
-.t-btn { min-height: 40px; padding: 0 12px; border: 1px solid currentColor; border-radius: 20px; background: none; color: inherit; font-size: 15px; font-weight: 600; opacity: 0.9; }
+/* ── нижняя панель тренировки: сохранить / отменить ── */
+.draft-bar { background: var(--surface); border-top: 1px solid var(--line); padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); }
+.draft-state { margin: 0 0 6px; text-align: center; font-size: 13px; color: var(--ink2); }
+.draft-state.dirty { color: var(--accent); font-weight: 600; }
+.draft-btns { display: flex; gap: 8px; }
+.draft-btns .btn { flex: 1; min-height: 46px; padding: 0 6px; font-size: 14.5px; white-space: nowrap; }
+.draft-btns .btn.primary { flex: 1.2; }
+.draft-btns .btn:disabled { opacity: 0.4; }
 
 /* ── списки, чипы, шторки ── */
 .row-btn {

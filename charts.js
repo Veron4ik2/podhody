@@ -17,7 +17,7 @@ export function barChart({ values, labels, selected, tickFmt, aria, height = 190
   const bottom = 22;
   const right = 6;
   const maxV = Math.max(1, ...values);
-  const sc = niceScale(0, maxV, 4);
+  const sc = niceScale(0, maxV, 4, true, true); // столбики — это счётчики, деления только целые
   const tl = sc.ticks.map(tickFmt);
   const left = Math.max(...tl.map((s) => s.length)) * 6.4 + 12;
   const pw = W - left - right;
