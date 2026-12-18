@@ -1,6 +1,6 @@
 // Офлайн-кэш. Поменял любой файл приложения — увеличь VERSION, иначе телефон
 // продолжит открывать старую версию из кэша.
-const VERSION = 'v2';
+const VERSION = 'v3';
 const CACHE = `podhody-${VERSION}`;
 const FILES = [
   './',

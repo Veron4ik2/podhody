@@ -1,7 +1,7 @@
 import {
   MONTHS, MONTHS_SHORT, DOW, toKey, todayKey, fromKey, addDays, daysBetween, dayNumber, weekStart, monthGrid,
   firstDayOfMonth, lastDayOfMonth, fmtDay, fmtLong, fmtNum, parseNum, fmtSet, isDone, hasDone, workoutStats,
-  lastSession, suggest, exerciseSeries, weeklyBuckets, rangeStats, groupSets, personalRecords, workoutText,
+  lastSession, suggest, exerciseSeries, weeklyBuckets, rangeStats, personalRecords, workoutText,
 } from './calc.js';
 import { createStore, normalize, toJSON, toCSV, GROUPS } from './store.js';
 import { barChart, lineChart } from './charts.js';
@@ -301,7 +301,7 @@ function viewCalendar() {
       'p',
       { class: 'month-sum' },
       ms.workouts
-        ? `${ms.workouts} ${plural(ms.workouts, ['тренировка', 'тренировки', 'тренировок'])} · ${ms.sets} ${plural(ms.sets, ['подход', 'подхода', 'подходов'])} · ${fmtBig(ms.volume)} кг`
+        ? `${ms.workouts} ${plural(ms.workouts, ['тренировка', 'тренировки', 'тренировок'])} · ${ms.sets} ${plural(ms.sets, ['подход', 'подхода', 'подходов'])}`
         : 'В этом месяце тренировок пока нет',
     ),
     h('button', { class: 'btn primary block', onClick: () => openDay(today) }, todayWk ? 'Открыть тренировку на сегодня' : 'Начать тренировку'),
@@ -357,8 +357,8 @@ function viewDay() {
 
   items.forEach((it, i) => body.push(exerciseCard(k, it, i, items.length, exm)));
   body.push(h('button', { class: 'btn block plus', onClick: () => openPicker(k) }, 'Добавить упражнение'));
-  const { sets, volume } = workoutStats(wk);
-  if (sets) body.push(h('p', { class: 'month-sum' }, `Выполнено: ${sets} ${plural(sets, ['подход', 'подхода', 'подходов'])} · ${fmtBig(volume)} кг`));
+  const { sets } = workoutStats(wk);
+  if (sets) body.push(h('p', { class: 'month-sum' }, `Выполнено: ${sets} ${plural(sets, ['подход', 'подхода', 'подходов'])}`));
   body.push(
     h(
       'section',
@@ -555,12 +555,11 @@ function viewStats() {
   const avg = weeklyBuckets(wk, today, nWeeks).reduce((a, b) => a + b.workouts, 0) / nWeeks;
   const tile = (label, value) => h('div', { class: 'tile' }, h('span', { class: 'tile-label' }, label), h('span', { class: 'tile-value' }, value));
   const body = [
-    h('div', { class: 'tiles' }, tile('Тренировок за 30 дней', cur.workouts), tile('В неделю в среднем', fmtBig(avg)), tile('Тоннаж за 30 дней', `${fmtBig(cur.volume)} кг`), tile('Всего тренировок', doneDays.length)),
+    h('div', { class: 'tiles' }, tile('Тренировок за 30 дней', cur.workouts), tile('В неделю в среднем', fmtBig(avg))),
     weekCard(wk, today),
     progressCard(wk, st),
     recordsCard(wk, st),
-    groupsCard(wk, st, today),
-    h('p', { class: 'note-small' }, 'Тоннаж — сумма «вес × повторы» по выполненным подходам. 1ПМ — расчётный максимум на одно повторение по формуле Эпли; считается для подходов до 12 повторов.'),
+    h('p', { class: 'note-small' }, '1ПМ — расчётный максимум на одно повторение по формуле Эпли; считается для подходов до 12 повторов.'),
   ];
   return { top, body };
 }
@@ -570,7 +569,6 @@ function weekCard(wk, today) {
   const buckets = weeklyBuckets(wk, today, 12);
   const metrics = {
     workouts: { label: 'Тренировки', val: (b) => b.workouts, tick: String, text: (v) => `${v} ${plural(v, ['тренировка', 'тренировки', 'тренировок'])}` },
-    volume: { label: 'Тоннаж', val: (b) => b.volume, tick: fmtAxis, text: (v) => `${fmtBig(v)} кг` },
     sets: { label: 'Подходы', val: (b) => b.sets, tick: String, text: (v) => `${v} ${plural(v, ['подход', 'подхода', 'подходов'])}` },
   };
   const m = metrics[S.weekMetric];
@@ -609,7 +607,6 @@ function progressCard(wk, st) {
   const metrics = {
     e1rm: { label: '1ПМ', key: 'e1rm', text: (p) => `≈ ${fmtBig(p.e1rm)} кг`, sub: (p) => `по подходу ${fmtSet(p.e1Set)}` },
     maxW: { label: 'Макс. вес', key: 'maxW', text: (p) => `${fmtBig(p.maxW)} кг`, sub: (p) => `подход ${fmtSet(p.bestSet)}` },
-    volume: { label: 'Объём', key: 'volume', text: (p) => `${fmtBig(p.volume)} кг`, sub: () => 'сумма вес × повторы' },
     maxR: { label: 'Повторы', key: 'maxR', text: (p) => `${p.maxR} повт.`, sub: () => 'лучший подход за тренировку' },
   };
   const mk = S.exMetric ?? (hasE1 ? 'e1rm' : 'maxR');
@@ -667,19 +664,6 @@ function recordsCard(wk, st) {
     );
   });
   return h('section', { class: 'card' }, h('h3', null, 'Рекорды'), rows, all.length > 6 && h('button', { class: 'btn ghost block', onClick: () => { S.prAll = !S.prAll; render(); } }, S.prAll ? 'Свернуть' : `Показать все (${all.length})`));
-}
-
-function groupsCard(wk, st, today) {
-  const g = groupSets(wk, exMap(), addDays(today, -29), today);
-  const entries = [...g.entries()].sort((a, b) => b[1] - a[1]);
-  const card = h('section', { class: 'card' }, h('h3', null, 'Подходы по группам мышц'), h('p', { class: 'sub-note' }, 'за последние 30 дней'));
-  if (!entries.length) {
-    card.append(h('p', { class: 'muted pad' }, 'За 30 дней нет выполненных подходов.'));
-    return card;
-  }
-  const max = entries[0][1];
-  entries.forEach(([name, n]) => card.append(h('div', { class: 'hbar', role: 'img', 'aria-label': `${name}: ${n}` }, h('span', { class: 'hb-name' }, name), h('span', { class: 'hb-track' }, h('span', { class: 'hb-fill', style: `width:${(n / max) * 100}%` })), h('span', { class: 'hb-val' }, n))));
-  return card;
 }
 
 // ───────── «Ещё» ─────────
